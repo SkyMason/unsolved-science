@@ -54,7 +54,7 @@ def interpolate(pos,values):
     w=np.array([1/d**2 for d,k in pts]);return float(np.average([values[k] for d,k in pts],weights=w))
 def common_grid(years,data):
     repeated=set.intersection(*(set(data[y]) for y in years))
-    if len(repeated)<3:raise ValueError(f"only {len(repeated)} repeated cells for {years}")
+    if len(repeated)<3:return {"years":years,"repeatCells":sorted(repeated),"status":"insufficient exact overlap"}
     grid=[(float(a),float(b)) for a in np.arange(72.5,78,1) for b in range(-155,-133,2) if min(distance((a,b),k) for k in repeated)<=125]
     if len(grid)<4:raise ValueError("insufficient supported grid")
     weights=[math.cos(math.radians(p[0])) for p in grid];annual=[]
@@ -66,10 +66,39 @@ def common_grid(years,data):
     x=np.array(years,dtype=float);x-=x.mean()
     def slope(col):return round(float(np.dot(x,[a[col] for a in annual])/np.dot(x,x)),7)
     return {"years":years,"repeatCells":sorted(repeated),"grid":grid,"annual":annual,"allMPerYear":slope("allM"),"repeatMPerYear":slope("repeatM")}
+def neighborhood(years,profiles,radius):
+    # Fixed stations are represented by reference grid centers. Match the nearest
+    # cast at most radius km away for every survey, then retain common centers.
+    nodes=[(float(lat),float(lon)) for lat in np.arange(72.5,78,1) for lon in range(-155,-133,2)]
+    records={y:{} for y in years};allvalues={y:{} for y in years}
+    for y in years:
+        casts=profiles[y]
+        for p in nodes:
+            neighbors=sorted((distance(p,(v["latitude"],v["longitude"])),v["cast"],v["upper200mFreshwaterM"]) for v in casts)
+            if neighbors and neighbors[0][0]<=radius:records[y][p]=neighbors[0]
+        for v in casts:
+            a=(v["latitude"],v["longitude"]);allvalues[y].setdefault(a,[]).append(v["upper200mFreshwaterM"])
+        allvalues[y]={p:float(np.mean(v)) for p,v in allvalues[y].items()}
+    common=[p for p in nodes if all(p in records[y] for y in years)]
+    if len(common)<3:return {"radiusKm":radius,"years":years,"matchedCenters":common,"status":"insufficient proximity overlap"}
+    # Each center is the fixed reference for one matched station in each year.
+    # Use the actual cast coordinates in both designs, merge shared cast IDs.
+    annual=[];weights=[math.cos(math.radians(p[0])) for p in common]
+    for y in years:
+        keep={records[y][p][1] for p in common}
+        observed={(v["latitude"],v["longitude"]):allvalues[y][(v["latitude"],v["longitude"])] for v in profiles[y] if v["cast"] in keep}
+        if len(observed)<3:return {"radiusKm":radius,"years":years,"matchedCenters":common,"status":"fewer than three unique casts"}
+        each=[interpolate(p,allvalues[y]) for p in common];repeat=[interpolate(p,observed) for p in common]
+        full=float(np.average(each,weights=weights));limited=float(np.average(repeat,weights=weights))
+        annual.append({"year":y,"uniqueRepeatCasts":len(keep),"allM":round(full,6),"repeatM":round(limited,6),"repeatMinusAllM":round(limited-full,6)})
+    x=np.array(years,dtype=float);x-=x.mean()
+    slope=lambda k:round(float(np.dot(x,[v[k] for v in annual])/np.dot(x,x)),7)
+    return {"radiusKm":radius,"years":years,"matchedCenters":common,"annual":annual,"allMPerYear":slope("allM"),"repeatMPerYear":slope("repeatM")}
 def main():
     data={};provenance=[]
     for yr in YEARS:
         data[yr],md=get_year(yr);provenance.append(md)
-    out={"sources":provenance,"allYears":common_grid(YEARS,data),"fourLaterSurveys":common_grid(YEARS[1:],data)}
+    profiles={v["year"]:v["casts"] for v in provenance}
+    out={"sources":provenance,"allYears":common_grid(YEARS,data),"fourLaterSurveys":common_grid(YEARS[1:],data),"neighborhood":[neighborhood(ys,profiles,rr) for ys in (YEARS,YEARS[1:]) for rr in (30,50,75)]}
     print(json.dumps(out,indent=2,allow_nan=False))
 if __name__=="__main__":main()
