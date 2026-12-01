@@ -1,0 +1,32 @@
+name: Batch 04 research replay
+on:
+  push:
+    branches:
+      - research-batch04-replay
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the review scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Replay finite averaging and validate its submission
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 855e93cd1514592125d438cb2415d93e8d39f370
+          path: averaging
+          persist-credentials: false
+      - name: Check the complete averaging output against the archived evidence
+        working-directory: averaging
+        run: |
+          set -eu
+          p=submissions/solutions/FORM-21800
+          a="$p/artifacts/skymason-false-agreement"
+          node "$a/replay.cjs" > "$RUNNER_TEMP/gossip.json"
+          diff -u "$a/results.json" "$RUNNER_TEMP/gossip.json"
+          python tools/unsolved.py check "$p/skymason-false-agreement.json"
