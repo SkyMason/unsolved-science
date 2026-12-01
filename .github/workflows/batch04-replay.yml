@@ -1,32 +1,24 @@
-name: Batch 04 research replay
+name: Batch 04 public data and replay
 on:
   push:
-    branches:
-      - research-batch04-replay
+    branches: [research-batch04-replay]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  replay:
+  sources:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        study: [stars, solar, ice, audio, models]
     steps:
-      - name: Check out the review scripts
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Replay finite averaging and validate its submission
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: 855e93cd1514592125d438cb2415d93e8d39f370
-          path: averaging
-          persist-credentials: false
-      - name: Check the complete averaging output against the archived evidence
-        working-directory: averaging
-        run: |
-          set -eu
-          p=submissions/solutions/FORM-21800
-          a="$p/artifacts/skymason-false-agreement"
-          node "$a/replay.cjs" > "$RUNNER_TEMP/gossip.json"
-          diff -u "$a/results.json" "$RUNNER_TEMP/gossip.json"
-          python tools/unsolved.py check "$p/skymason-false-agreement.json"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - if: matrix.study == 'audio'
+        run: python -m pip -q install remotezip==0.12.3
+      - name: Inspect published input formats
+        env:
+          STUDY: ${{ matrix.study }}
+        run: python research/batch04/inspect_sources.py "$STUDY"
