@@ -11,7 +11,7 @@ $items = @'
   {
     "id": "FORM-21471",
     "branch": "batch04-form-21471-retry-prompt-pairs",
-    "sha": "96378d97b8a403aef2743472ad5f52277ff3a7d5",
+    "sha": "4d3635d1a1ce5f62330c9f785d31145333a4e7c2",
     "title": "[FORM-21471] Measure duplicate writes under paired retry prompts",
     "body": "A paired 12-seed pilot exposed retry scoring sensitivity. Of 12 baseline and 12 explicit-rule completions, 5 and 3 parsed, 4 and 2 passed ordinary tests, and 3 and 1 of those wrote duplicate rows after lost acknowledgment. Each arm produced one retry-correct handler overall. Full outputs, seeds, prompt text and an offline restricted evaluator accompany the verdict.\n\nSpecification audit. The branch contains the replay code, inputs or source references, and the measured results."
   },
@@ -74,7 +74,7 @@ $items = @'
   {
     "id": "PHYS-10060",
     "branch": "batch04-phys-10060-age-error-metallicity",
-    "sha": "fccca80cd1417791f84a0823d215306f6a899823",
+    "sha": "a82e4e0ccecf5689dae5138dde8dc8151f889355",
     "title": "[PHYS-10060] Measure age-error selection in the APOKASC-3 metallicity distribution",
     "body": "Among 15,808 APOKASC-3 Table 4 records, 9,755 meet fixed-stage, age and uncertainty criteria. For ages 6 to under 8 Gyr, the iron-abundance interquartile range narrows from 0.341875 dex (1,788 stars) to 0.175400 dex (121) when both fractional age-error tails must be at most 10%. This is the largest absolute shift among bins with at least 20 stars after the strict cut. Older bins largely lose support.\n\nSpecification audit. The branch contains the replay code, inputs or source references, and the measured results."
   }

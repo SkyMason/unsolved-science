@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {problem: FORM-21471, sha: 96378d97b8a403aef2743472ad5f52277ff3a7d5}
+          - {problem: FORM-21471, sha: 4d3635d1a1ce5f62330c9f785d31145333a4e7c2}
           - {problem: PHYS-21197, sha: 85391926da487b9bc4d55b5a3fab645ee77b7775}
           - {problem: PHYS-21317, sha: 521c3ba938bad756008db6103a3edee5ba13fd1b}
           - {problem: FORM-21492, sha: 0607bcf22108da0d186928997280a397c4557d78}
@@ -22,7 +22,7 @@ jobs:
           - {problem: FORM-21749, sha: 9ac74d2419fb29000d6842e8515963856852a47b}
           - {problem: SOC-20019, sha: e9393738edf533572a9fef3be19ed47fc8988b48}
           - {problem: PHYS-21258, sha: 86729654a0a4c48904bc51e6021c20121086ed85}
-          - {problem: PHYS-10060, sha: fccca80cd1417791f84a0823d215306f6a899823}
+          - {problem: PHYS-10060, sha: a82e4e0ccecf5689dae5138dde8dc8151f889355}
     steps:
       - name: Check out the verification harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -32,7 +32,7 @@ jobs:
         with:
           path: candidate
           ref: ${{ matrix.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with: {python-version: '3.11'}
@@ -60,5 +60,11 @@ jobs:
       - name: Check PowerShell syntax, list mode and restart behavior offline
         shell: pwsh
         run: |
-          $script=(Resolve-Path 'research/batch04/publish.ps1').Path
-          & ./research/batch04/test_publisher.ps1 -Publisher $script
+          $file = Join-Path $env:RUNNER_TEMP 'Publish-UnsolvedScience-Batch04.ps1'
+          $uri = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/research/batch04/publish.ps1"
+          Invoke-WebRequest -Uri $uri -OutFile $file -ErrorAction Stop -MaximumRetryCount 3 -RetryIntervalSec 3
+          $downloadHash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+          if ($downloadHash -ne '7bbfeabaf8aa03c229fc50bdf2e29e3b9e7c3e8c275b79cb1eef71384a30c9b1') { throw "Unexpected publisher SHA-256 $downloadHash" }
+          Write-Output "Published script SHA-256 $downloadHash"
+          Unblock-File -LiteralPath $file
+          & ./research/batch04/test_publisher.ps1 -Publisher $file
