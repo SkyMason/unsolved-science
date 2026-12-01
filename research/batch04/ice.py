@@ -10,7 +10,7 @@ def coord(header,which):
     return (float(m[1])+float(m[2])/60)*(-1 if m[3].upper() in "SW" else 1)
 class Rejected(Exception): pass
 
-def profile(text):
+def profile(text, require_222=True):
     if "*END*" not in text:raise Rejected("missing_header_end", "")
     header,body=text.split("*END*",1);lat,lon=coord(header,"Latitude"),coord(header,"Longitude")
     if lat is None or lon is None:raise Rejected("coordinate_not_parsed",str([lat,lon]))
@@ -23,7 +23,10 @@ def profile(text):
     a=np.genfromtxt(io.StringIO(body.strip()),usecols=use,invalid_raise=False)
     if a.ndim!=2:raise Rejected("array_shape",str(a.shape))
     pre=(a.shape,a[0].tolist(),a[-1].tolist())
-    if len(use)==3:a=a[a[:,2]==0,:2]
+    if len(use)==3:
+        if require_222:a=a[a[:,2]==222]
+        a=a[:,:2]
+    elif require_222:raise Rejected("no_archive_flag","")
     a=a[np.isfinite(a).all(axis=1)&(a[:,0]>=0)&(a[:,0]<300)&(a[:,1]>0)&(a[:,1]<42)]
     if len(a)<30:raise Rejected("too_few_good_upper_samples",repr((pre,len(a))))
     pressure=a[:,0];sn=math.sin(math.radians(lat))**2
@@ -42,16 +45,22 @@ def get_year(yr):
     z=zipfile.ZipFile(io.BytesIO(r.content))
     ns=[n for n in z.namelist() if n.lower().endswith(".cnv") and n.split("/")[-1].lower().startswith("d") and "__MACOSX" not in n]
     if any("1db_down/" in n.lower() for n in ns):ns=[n for n in ns if "1db_down/" in n.lower()]
-    cells={};stations=[];excluded={};examples={}
+    cells={};stations=[];unfiltered={};excluded={};examples={}
+    notes=[n for n in z.namelist() if re.search(r"read.?me|flag|quality",n,re.I) and not n.endswith("/") and "__MACOSX" not in n]
+    source_notes={n:z.read(n)[:30000].decode("latin1",errors="replace") for n in notes if z.getinfo(n).file_size<250000 and re.search(r"\\.(?:txt|asc|md)$",n,re.I)}
     for n in sorted(ns):
-        try:item=profile(z.read(n).decode("latin1"))
+        text=z.read(n).decode("latin1")
+        try:
+            a,b,f=profile(text,False);unfiltered.setdefault((math.floor(a)+0.5,2*math.floor(b/2)+1),[]).append(f)
+        except Rejected:pass
+        try:item=profile(text)
         except Rejected as e:
             k,val=e.args;excluded[k]=excluded.get(k,0)+1;examples.setdefault(k,[])
             if len(examples[k])<2:examples[k].append([n,val]);
             continue
         lat,lon,fw=item;key=(math.floor(lat)+0.5,2*math.floor(lon/2)+1)
         cells.setdefault(key,[]).append(fw);stations.append({"cast":n,"latitude":round(lat,5),"longitude":round(lon,5),"upper200mFreshwaterM":round(fw,6)})
-    return {k:float(np.mean(v)) for k,v in cells.items()}, {"year":yr,"source":u,"sha256":digest,"filesRead":len(ns),"retainedCasts":len(stations),"excluded":excluded,"examples":examples,"cells":len(cells),"casts":stations}
+    return {k:float(np.mean(v)) for k,v in cells.items()}, {k:float(np.mean(v)) for k,v in unfiltered.items()}, {"archiveNotes":notes,"flagDocumentation":[line.strip()[:250] for txt in source_notes.values() for line in txt.splitlines() if any(t in line.lower() for t in ("flag","quality","acceptable","222","662"))][:16],"year":yr,"source":u,"sha256":digest,"filesRead":len(ns),"retainedCasts":len(stations),"excluded":excluded,"examples":examples,"cells":len(cells),"casts":stations}
 def distance(a,b):
     y,x=map(math.radians,a);v,u=map(math.radians,b)
     h=math.sin((v-y)/2)**2+math.cos(y)*math.cos(v)*math.sin((u-x)/2)**2
@@ -103,10 +112,11 @@ def neighborhood(years,profiles,radius):
     slope=lambda k:round(float(np.dot(x,[v[k] for v in annual])/np.dot(x,x)),7)
     return {"radiusKm":radius,"years":years,"matchedCenters":common,"annual":annual,"allMPerYear":slope("allM"),"repeatMPerYear":slope("repeatM")}
 def main():
-    data={};provenance=[]
+    data={};unfiltered={};provenance=[]
     for yr in YEARS:
-        data[yr],md=get_year(yr);provenance.append(md)
+        data[yr],unfiltered[yr],md=get_year(yr);provenance.append(md)
     profiles={v["year"]:v["casts"] for v in provenance}
-    out={"sources":provenance,"allYears":common_grid(YEARS,data),"fourLaterSurveys":common_grid(YEARS[1:],data),"neighborhood":[neighborhood(ys,profiles,rr) for ys in (YEARS,YEARS[1:]) for rr in (30,50,75)]}
+    out={"sources":provenance,"allYears":common_grid(YEARS,data),"fourLaterSurveys":common_grid(YEARS[1:],data),"allFlagsExactCellSensitivity":common_grid(YEARS,unfiltered),"neighborhood":[neighborhood(ys,profiles,rr) for ys in (YEARS,YEARS[1:]) for rr in (30,50,75)]}
+    if not any("annual" in z for z in [out["allYears"],out["fourLaterSurveys"]]+out["neighborhood"]):raise ValueError("no matched survey design with sufficient spatial support: "+str([(p["year"],p["retainedCasts"],p["excluded"]) for p in provenance]))
     print(json.dumps(out,indent=2,allow_nan=False))
 if __name__=="__main__":main()
