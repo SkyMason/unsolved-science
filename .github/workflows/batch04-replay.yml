@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        study: [intent, games, metadata]
+        study: [stars, ice, solar, audio]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -28,6 +28,8 @@ jobs:
             ice|solar|metadata|audio|stars)
               python -m pip -q install numpy==1.26.4 scipy==1.13.1 netCDF4==1.7.2 requests==2.32.3 soundfile==0.13.1 astropy==6.1.7 ;;
           esac
+      - if: matrix.study == 'audio'
+        run: python -m pip -q install onnxruntime==1.20.1
       - name: Run the study
         env:
           STUDY: ${{ matrix.study }}
@@ -35,6 +37,5 @@ jobs:
           TOKENIZERS_PARALLELISM: 'false'
         run: |
           cd research/batch04
-          if [ "$STUDY" = metadata ]; then python metadata.py; exit; fi
           python "$STUDY.py" > "$RUNNER_TEMP/$STUDY-result.json"
           python emit_result.py "$RUNNER_TEMP/$STUDY-result.json"

@@ -1,0 +1,75 @@
+"""Repeat-cell sensitivity of upper-ocean freshwater estimates from BGEP downcasts."""
+import hashlib, io, json, math, re, zipfile
+import numpy as np
+import requests
+YEARS=[2006,2012,2015,2018,2019]
+HASHES={2006:"cfe3b8ca600995e1daf45d035ec644a06b7f4fe20a332ded670c2d9411e70b90",2012:"4494bc106d4bab9a7679c88aa2deac45eab3f1c9b78f43f4752566c34c88fd4f",2015:"2fe15f4ed41f3f5b4227c9018e9ac5336d6fd411cbecd8bbbfd394ec6d0f5372",2018:"ab3003531bd9196a815303557b01f6e5d163393718c057849473aca16cebcb59",2019:"da3e43239dcafcbbe3bcf4554482bc9d654ee5f39426055a8fd3af4f1562b193"}
+def coord(header,which):
+    m=re.search(r"(?:NMEA\s+)?"+which+r"\s*(?:=|:)\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*([NSEW])",header,re.I)
+    if not m:return None
+    return (float(m[1])+float(m[2])/60)*(-1 if m[3].upper() in "SW" else 1)
+def profile(text):
+    if "*END*" not in text:return None
+    header,body=text.split("*END*",1);lat,lon=coord(header,"Latitude"),coord(header,"Longitude")
+    if lat is None or lon is None or not(72<=lat<78 and -156<=lon< -134):return None
+    channels={k.lower():int(i) for i,k in re.findall(r"#\s*name\s+(\d+)\s*=\s*([^:\s]+)\s*:",header,re.I)}
+    p=next((channels[k] for k in ("prdm","prsm","pr") if k in channels),None)
+    sal=next((channels[k] for k in ("sal00","sal0") if k in channels),None)
+    if p is None or sal is None:return None
+    use=(p,sal,channels["flag"]) if "flag" in channels else (p,sal)
+    a=np.genfromtxt(io.StringIO(body.strip()),usecols=use,invalid_raise=False)
+    if a.ndim!=2:return None
+    if len(use)==3:a=a[a[:,2]==0,:2]
+    a=a[np.isfinite(a).all(axis=1)&(a[:,0]>=0)&(a[:,0]<300)&(a[:,1]>0)&(a[:,1]<42)]
+    if len(a)<30:return None
+    pressure=a[:,0];sn=math.sin(math.radians(lat))**2
+    g=9.780318*(1+(0.0052788+0.0000236*sn)*sn)+1.092e-6*pressure
+    depth=((((-1.82e-15*pressure+2.279e-10)*pressure-2.2512e-5)*pressure+9.72659)*pressure)/g
+    ix=np.argsort(depth,kind="stable");d,idx=np.unique(depth[ix],return_index=True);vals=a[ix,1][idx]
+    if d[0]>10 or d[-1]<200 or np.max(np.diff(d[:np.searchsorted(d,200)+1]),initial=0)>15:return None
+    surface=np.interp(np.arange(201),d,vals);fw=float(np.trapz((34.8-surface)/34.8,dx=1))
+    return lat,lon,fw
+def get_year(yr):
+    month="05" if yr==2019 else "04"
+    u=f"https://www2.whoi.edu/site/beaufortgyre/wp-content/uploads/sites/108/2020/{month}/LSSL_ctd{yr}.zip"
+    r=requests.get(u,timeout=120);r.raise_for_status();digest=hashlib.sha256(r.content).hexdigest()
+    if digest!=HASHES[yr]:raise ValueError("input changed "+str(yr))
+    z=zipfile.ZipFile(io.BytesIO(r.content))
+    ns=[n for n in z.namelist() if n.lower().endswith(".cnv") and n.split("/")[-1].lower().startswith("d") and "__MACOSX" not in n]
+    if any("1db_down/" in n.lower() for n in ns):ns=[n for n in ns if "1db_down/" in n.lower()]
+    cells={};stations=[]
+    for n in sorted(ns):
+        item=profile(z.read(n).decode("latin1"))
+        if item is None:continue
+        lat,lon,fw=item;key=(math.floor(lat)+0.5,2*math.floor(lon/2)+1)
+        cells.setdefault(key,[]).append(fw);stations.append({"cast":n,"latitude":round(lat,5),"longitude":round(lon,5),"upper200mFreshwaterM":round(fw,6)})
+    return {k:float(np.mean(v)) for k,v in cells.items()}, {"year":yr,"source":u,"sha256":digest,"filesRead":len(ns),"retainedCasts":len(stations),"cells":len(cells),"casts":stations}
+def distance(a,b):
+    y,x=map(math.radians,a);v,u=map(math.radians,b)
+    h=math.sin((v-y)/2)**2+math.cos(y)*math.cos(v)*math.sin((u-x)/2)**2
+    return 6371.0088*2*math.asin(min(1,math.sqrt(h)))
+def interpolate(pos,values):
+    pts=sorted((distance(pos,k),k) for k in values)[:3]
+    if pts[0][0]<1e-9:return values[pts[0][1]]
+    w=np.array([1/d**2 for d,k in pts]);return float(np.average([values[k] for d,k in pts],weights=w))
+def common_grid(years,data):
+    repeated=set.intersection(*(set(data[y]) for y in years))
+    if len(repeated)<3:raise ValueError(f"only {len(repeated)} repeated cells for {years}")
+    grid=[(float(a),float(b)) for a in np.arange(72.5,78,1) for b in range(-155,-133,2) if min(distance((a,b),k) for k in repeated)<=125]
+    if len(grid)<4:raise ValueError("insufficient supported grid")
+    weights=[math.cos(math.radians(p[0])) for p in grid];annual=[]
+    for y in years:
+        ref={k:data[y][k] for k in repeated}
+        full=np.average([interpolate(p,data[y]) for p in grid],weights=weights)
+        repeat=np.average([interpolate(p,ref) for p in grid],weights=weights)
+        annual.append({"year":y,"allM":round(float(full),6),"repeatM":round(float(repeat),6),"differenceM":round(float(repeat-full),6)})
+    x=np.array(years,dtype=float);x-=x.mean()
+    def slope(col):return round(float(np.dot(x,[a[col] for a in annual])/np.dot(x,x)),7)
+    return {"years":years,"repeatCells":sorted(repeated),"grid":grid,"annual":annual,"allMPerYear":slope("allM"),"repeatMPerYear":slope("repeatM")}
+def main():
+    data={};provenance=[]
+    for yr in YEARS:
+        data[yr],md=get_year(yr);provenance.append(md)
+    out={"sources":provenance,"allYears":common_grid(YEARS,data),"fourLaterSurveys":common_grid(YEARS[1:],data)}
+    print(json.dumps(out,indent=2,allow_nan=False))
+if __name__=="__main__":main()
