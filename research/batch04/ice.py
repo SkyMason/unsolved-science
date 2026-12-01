@@ -8,25 +8,30 @@ def coord(header,which):
     m=re.search(r"(?:NMEA\s+)?"+which+r"\s*(?:=|:)\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*([NSEW])",header,re.I)
     if not m:return None
     return (float(m[1])+float(m[2])/60)*(-1 if m[3].upper() in "SW" else 1)
+class Rejected(Exception): pass
+
 def profile(text):
-    if "*END*" not in text:return None
+    if "*END*" not in text:raise Rejected("missing_header_end", "")
     header,body=text.split("*END*",1);lat,lon=coord(header,"Latitude"),coord(header,"Longitude")
-    if lat is None or lon is None or not(72<=lat<78 and -156<=lon< -134):return None
+    if lat is None or lon is None:raise Rejected("coordinate_not_parsed",str([lat,lon]))
+    if not(72<=lat<78 and -156<=lon< -134):raise Rejected("outside",str([lat,lon]))
     channels={k.lower():int(i) for i,k in re.findall(r"#\s*name\s+(\d+)\s*=\s*([^:\s]+)\s*:",header,re.I)}
     p=next((channels[k] for k in ("prdm","prsm","pr") if k in channels),None)
     sal=next((channels[k] for k in ("sal00","sal0") if k in channels),None)
-    if p is None or sal is None:return None
+    if p is None or sal is None:raise Rejected("missing_channel",str(channels))
     use=(p,sal,channels["flag"]) if "flag" in channels else (p,sal)
     a=np.genfromtxt(io.StringIO(body.strip()),usecols=use,invalid_raise=False)
-    if a.ndim!=2:return None
+    if a.ndim!=2:raise Rejected("array_shape",str(a.shape))
+    pre=(a.shape,a[0].tolist(),a[-1].tolist())
     if len(use)==3:a=a[a[:,2]==0,:2]
     a=a[np.isfinite(a).all(axis=1)&(a[:,0]>=0)&(a[:,0]<300)&(a[:,1]>0)&(a[:,1]<42)]
-    if len(a)<30:return None
+    if len(a)<30:raise Rejected("too_few_good_upper_samples",repr((pre,len(a))))
     pressure=a[:,0];sn=math.sin(math.radians(lat))**2
     g=9.780318*(1+(0.0052788+0.0000236*sn)*sn)+1.092e-6*pressure
     depth=((((-1.82e-15*pressure+2.279e-10)*pressure-2.2512e-5)*pressure+9.72659)*pressure)/g
     ix=np.argsort(depth,kind="stable");d,idx=np.unique(depth[ix],return_index=True);vals=a[ix,1][idx]
-    if d[0]>10 or d[-1]<200 or np.max(np.diff(d[:np.searchsorted(d,200)+1]),initial=0)>15:return None
+    span=(float(d[0]),float(d[-1]),float(np.max(np.diff(d[:np.searchsorted(d,200)+1]),initial=0)))
+    if d[0]>10 or d[-1]<200 or span[2]>15:raise Rejected("vertical_coverage",repr((pre,span)))
     surface=np.interp(np.arange(201),d,vals);fw=float(np.trapz((34.8-surface)/34.8,dx=1))
     return lat,lon,fw
 def get_year(yr):
@@ -37,13 +42,16 @@ def get_year(yr):
     z=zipfile.ZipFile(io.BytesIO(r.content))
     ns=[n for n in z.namelist() if n.lower().endswith(".cnv") and n.split("/")[-1].lower().startswith("d") and "__MACOSX" not in n]
     if any("1db_down/" in n.lower() for n in ns):ns=[n for n in ns if "1db_down/" in n.lower()]
-    cells={};stations=[]
+    cells={};stations=[];excluded={};examples={}
     for n in sorted(ns):
-        item=profile(z.read(n).decode("latin1"))
-        if item is None:continue
+        try:item=profile(z.read(n).decode("latin1"))
+        except Rejected as e:
+            k,val=e.args;excluded[k]=excluded.get(k,0)+1;examples.setdefault(k,[])
+            if len(examples[k])<2:examples[k].append([n,val]);
+            continue
         lat,lon,fw=item;key=(math.floor(lat)+0.5,2*math.floor(lon/2)+1)
         cells.setdefault(key,[]).append(fw);stations.append({"cast":n,"latitude":round(lat,5),"longitude":round(lon,5),"upper200mFreshwaterM":round(fw,6)})
-    return {k:float(np.mean(v)) for k,v in cells.items()}, {"year":yr,"source":u,"sha256":digest,"filesRead":len(ns),"retainedCasts":len(stations),"cells":len(cells),"casts":stations}
+    return {k:float(np.mean(v)) for k,v in cells.items()}, {"year":yr,"source":u,"sha256":digest,"filesRead":len(ns),"retainedCasts":len(stations),"excluded":excluded,"examples":examples,"cells":len(cells),"casts":stations}
 def distance(a,b):
     y,x=map(math.radians,a);v,u=map(math.radians,b)
     h=math.sin((v-y)/2)**2+math.cos(y)*math.cos(v)*math.sin((u-x)/2)**2
